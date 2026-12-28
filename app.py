@@ -1,71 +1,131 @@
-from fastapi import FastAPI
-from pydantic import BaseModel
+"""Single-origin API and compiled workspace."""
+
 import os
-from fastapi.staticfiles import StaticFiles
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
-from src.reviewer import review_code_logic
-from src.fixer import fix_code
-from src.executor import run_code
+from collections import deque
+from pathlib import Path
+from time import monotonic
+
+import uvicorn
 from dotenv import load_dotenv
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, model_validator
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.gzip import GZipMiddleware
 
-load_dotenv()
+from src.ai import enrich
+from src.engine import analyze
+from src.rules import LANGUAGES, RULES, WEIGHTS
 
-app = FastAPI()
-app.mount("/static", StaticFiles(directory="./"), name="static")
-
-class CodeInput(BaseModel):
-    code: str
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+BASE = Path(__file__).resolve().parent
+DIST = BASE / "dist"
+load_dotenv(BASE / ".env")
+app = FastAPI(
+    title="CodeLens", version="2.0.0", docs_url=None, redoc_url=None, openapi_url=None
 )
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+ai_requests = deque()
 
-# Serve UI
-@app.get("/", response_class=HTMLResponse)
-def serve_ui():
-    with open("index.html", "r", encoding="utf-8") as f:
-        return f.read()
+
+class Review(BaseModel):
+    code: str = Field(min_length=1, max_length=60000)
+    language: str = "python"
+    filename: str = Field(default="", max_length=255)
+    ai: bool = False
+
+    @model_validator(mode="after")
+    def validate_input(self):
+        self.code = self.code.replace("\r\n", "\n").replace("\r", "\n")
+        if (
+            self.language not in LANGUAGES
+            or not self.code.strip()
+            or "\x00" in self.code
+            or self.code.count("\n") >= 2500
+            or max(map(len, self.code.split("\n"))) > 3000
+        ):
+            raise ValueError("Invalid source")
+        return self
+
+
+def error(message, status):
+    return JSONResponse({"detail": message}, status_code=status)
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    if request.method == "POST":
+        if (
+            request.headers.get("content-type", "").split(";")[0].lower()
+            != "application/json"
+        ):
+            return error("Send JSON.", 415)
+        length = request.headers.get("content-length", "")
+        if not length.isdigit() or len(length) > 7 or int(length) > 400000:
+            return error("Request too large or missing length.", 413)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; img-src 'self' data:; font-src 'self' data:"
+    )
+    if not request.url.path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(request, exc):
+    return error(
+        "Choose a supported language and provide 1–60,000 characters, up to 2,500 lines and 3,000 characters per line.",
+        422,
+    )
+
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "version": app.version}
+
+
+@app.get("/api/config")
+def config():
+    return {
+        "languages": LANGUAGES,
+        "rules": RULES,
+        "weights": WEIGHTS,
+        "ai": bool(os.getenv("GOOGLE_API_KEY")),
+    }
+
 
 @app.post("/review")
-def review_code(data: CodeInput):
-    try:
-        result = review_code_logic(data.code)
-        return result
-    except Exception as e:
-        return {
-            "score": 0,
-            "summary": "The AI is currently unavailable.",
-            "issues": [
-                {
-                    "type": "error",
-                    "title": "API Error",
-                    "problem": str(e),
-                    "line": 0,
-                    "fix": "Please check your API configuration."
-                }
-            ]
-        }
+@app.post("/api/review")
+async def review(data: Review):
+    started = monotonic()
+    result = await run_in_threadpool(analyze, data.code, data.language, data.filename)
+    if data.ai:
+        now = monotonic()
+        while ai_requests and now - ai_requests[0] > 60:
+            ai_requests.popleft()
+        if len(ai_requests) >= 10:
+            result["notice"] = (
+                "Gemini request limit reached. Showing local checks. Retry in a minute."
+            )
+        else:
+            ai_requests.append(now)
+            result = await enrich(result, data.code, data.filename)
+    result["duration"] = max(1, round((monotonic() - started) * 1000))
+    return result
 
-@app.post("/fix")
-def fix(data: CodeInput):
-    try:
-        fixed = fix_code(data.code)
-        return {"fixed_code": fixed}
-    except Exception as e:
-        return {"error": str(e)}
 
-@app.post("/run")
-def execute(data: CodeInput):
-    try:
-        return run_code(data.code)
-    except Exception as e:
-        return {"error": str(e)}
+@app.get("/")
+def index():
+    return FileResponse(DIST / "index.html")
+
+
+app.mount(
+    "/assets", StaticFiles(directory=DIST / "assets", check_dir=False), name="assets"
+)
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("PORT", "8000")))

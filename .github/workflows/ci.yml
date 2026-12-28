@@ -1,0 +1,39 @@
+name: CodeLens
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: pip install -r requirements-dev.txt
+      - run: npm ci
+      - run: npm run check && npm run build
+      - run: ruff check src app.py tests scripts && ruff format --check src app.py tests scripts
+      - run: python -m pytest -q
+      - name: Browser workflow
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+          python app.py &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --retry 10 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:8000/health
+          python scripts/browser_smoke.py
+      - name: Check for new high severity findings
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python -m src.cli --base "$BASE" --fail-on high -- src app.py frontend

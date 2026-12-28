@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: codelens
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: false

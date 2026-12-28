@@ -1,0 +1,10 @@
+*
+!package*.json
+!frontend/
+!frontend/**
+!tsconfig.json
+!requirements.txt
+!app.py
+!src/
+!src/*.py
+**/__pycache__/
