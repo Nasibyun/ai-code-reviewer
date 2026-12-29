@@ -15,7 +15,9 @@ export type Issue = Rule & {
   evidence: string;
 };
 export type Report = {
-  score: number;
+  score: number | null;
+  aiStatus?: string;
+  tests?: { input: string; expected: string; trace: string }[];
   duration: number;
   engine: "local" | "hybrid";
   issues: Issue[];
@@ -50,6 +52,8 @@ export type Doc = {
   name: string;
   lang: string;
   code: string;
+  problem?: string;
+  auto?: boolean;
   base?: Snapshot;
   latest?: Snapshot;
 };
@@ -173,13 +177,23 @@ export function markdown(d: Doc, r: Report) {
     s.replace(/[\\\x60*_[\]<>!#|~]/g, "\\$&").replace(/[\n\r]/g, " ");
   return [
     "# CodeLens review · " + safe(d.name),
-    `Score **` +
-      r.score +
-      "/100** · " +
+    (r.score === null
+      ? "Syntax error · no score"
+      : "Static review score " + r.score + "/100") +
+      " · " +
       r.engine +
       " · " +
       r.metrics.lines +
-      " lines",
+      " lines · No tests executed",
+    ...(r.tests || []).map(
+      (t) =>
+        "Proposed case (unexecuted) — " +
+        safe(t.input) +
+        " → " +
+        safe(t.expected) +
+        " · " +
+        safe(t.trace),
+    ),
     r.notice || "",
     r.truncated ? "Only the first 100 findings are shown." : "",
     safe(r.summary || ""),
@@ -213,6 +227,7 @@ export async function requestReview(
       filename: d.name,
       code: d.code,
       ai,
+      problem: ai ? d.problem || "" : "",
     }),
     signal,
   });

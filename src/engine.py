@@ -8,6 +8,7 @@ from functools import lru_cache
 
 from tree_sitter import Language, Parser
 
+from .cpp_rules import inspect_cpp
 from .python_rules import inspect_python
 from .rules import RULES, WEIGHTS
 
@@ -235,6 +236,8 @@ def walk_tree(code, lang, lines, emit):
                 emit("SYN001", line)
                 syntax_reported = True
             continue
+        if lang == "cpp" and t == "function_definition":
+            inspect_cpp(node, emit)
         if t in FUNCTIONS:
             depth = 0
             metrics["functions"] += 1
@@ -332,6 +335,8 @@ def summarize(result):
     result["score"] = max(
         0, 100 - sum(WEIGHTS[i["severity"]] for i in result["issues"])
     )
+    if any(i["rule"] == "SYN001" for i in result["issues"]):
+        result["score"] = None
     return result
 
 

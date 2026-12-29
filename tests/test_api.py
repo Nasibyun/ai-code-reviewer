@@ -109,3 +109,16 @@ def test_provider_failure(status, monkeypatch):
         )
     )
     assert r["engine"] == "local" and r["score"] == 90 and r["notice"]
+
+
+def test_syntax_skips_remote_call(monkeypatch):
+    async def unexpected(*args, **kwargs):
+        raise AssertionError("Remote request on invalid syntax")
+
+    monkeypatch.setattr("app.enrich", unexpected)
+    report = api(
+        "POST",
+        "/api/review",
+        json={"code": "class Test {", "language": "python", "ai": True},
+    ).json()
+    assert report["score"] is None and report["aiStatus"] == "skipped"

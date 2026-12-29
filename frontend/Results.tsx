@@ -1,3 +1,4 @@
+import { diffArrays } from "diff";
 import { useState, useEffect, useRef } from "react";
 import {
   Check,
@@ -74,18 +75,19 @@ function Finding({
           {p ? (
             <>
               <div className="patch" aria-label="Proposed change">
-                {p.before.map((line, j) => (
-                  <div key={j} className="minus">
-                    <b>−</b>
-                    {line || " "}
-                  </div>
-                ))}
-                {p.after.map((line, j) => (
-                  <div key={j} className="plus">
-                    <b>+</b>
-                    {line || " "}
-                  </div>
-                ))}
+                {diffArrays(p.before, p.after).map((part, n) =>
+                  part.value.map((line, j) => (
+                    <div
+                      key={n + "-" + j}
+                      className={
+                        part.added ? "plus" : part.removed ? "minus" : ""
+                      }
+                    >
+                      <b>{part.added ? "+" : part.removed ? "−" : " "}</b>
+                      {line || " "}
+                    </div>
+                  )),
+                )}
               </div>
               <button className="fix" onClick={apply}>
                 <WandSparkles size={14} />
@@ -164,6 +166,7 @@ function Changes({
   );
 }
 type Props = {
+  retry: () => void;
   goTo: (line: number) => void;
   file: Doc;
   report?: Report;
@@ -177,6 +180,7 @@ type Props = {
   setTab: (s: string) => void;
 };
 export default function Results({
+  retry,
   goTo,
   file,
   report: r,
@@ -204,13 +208,20 @@ export default function Results({
   const base = file.base;
   const changed = base && file.code !== base.code;
   const diff =
-    changed && r && r.engine === base.report.engine
+    changed &&
+    r &&
+    r.score !== null &&
+    base.report.score !== null &&
+    r.engine === base.report.engine
       ? r.score - base.report.score
       : 0;
   const color =
-    r && r.score < 50
+    r &&
+    (r.score === null ||
+      r.score < 50 ||
+      issues.some((i) => i.severity === "high"))
       ? "var(--red)"
-      : r && r.score < 70
+      : r && r.score !== null && r.score < 70
         ? "var(--amber)"
         : "var(--accent)";
   return (
@@ -240,14 +251,18 @@ export default function Results({
             />
           </svg>
           <strong>{r?.score ?? "–"}</strong>
-          <small>/ 100</small>
+          <small>{r?.score === null ? "unscored" : "/ 100"}</small>
         </div>
         <div className="reportInfo">
           <div className="heading">
-            {busy
+            {busy && !r
               ? "Reviewing…"
               : r
-                ? "Code quality"
+                ? r.score === null
+                  ? "Check syntax"
+                  : issues.some((i) => i.severity === "high")
+                    ? "High priority"
+                    : "Review score"
                 : file.latest
                   ? "Code changed"
                   : "Ready to review"}
@@ -271,6 +286,12 @@ export default function Results({
               </small>
             )}
           </div>
+          {r && (
+            <div className="scope">
+              {r.engine === "hybrid" ? "Local + Gemini" : "Local checks"} ·
+              correctness unverified
+            </div>
+          )}
           {r ? (
             <div className="levels">
               {levels.map((l) => (
@@ -405,12 +426,57 @@ export default function Results({
           </div>
         )}
       </div>
-      {r?.notice && <div className="notice">{r.notice}</div>}
+      {r?.notice && (
+        <div className="notice" role="status">
+          {r.notice}{" "}
+          {r.aiStatus &&
+            [
+              "timeout",
+              "network",
+              "connection",
+              "service",
+              "format",
+              "quota",
+            ].includes(r.aiStatus) && (
+              <button disabled={busy} onClick={retry}>
+                Retry review
+              </button>
+            )}
+        </div>
+      )}
+      {busy && r?.aiStatus === "pending" && (
+        <div className="waiting" role="status">
+          <LoaderCircle size={14} className="spin" />
+          Local review ready · Waiting for Gemini…
+        </div>
+      )}
       {r?.truncated && (
         <div className="notice">Showing a maximum of 100 findings.</div>
       )}
       <div className="scroll" key={tab + filter}>
-        {busy ? (
+        {tab === "Findings" && r?.summary && (
+          <div className="interpretation">
+            <strong>Gemini analysis</strong>
+            <p>{r.summary}</p>
+            <p>{r.complexity}</p>
+            {!!r.tests?.length && (
+              <details>
+                <summary>
+                  Suggested tests · {r.tests.length} · not executed
+                </summary>
+                {r.tests.map((t, i) => (
+                  <div key={i}>
+                    <code>
+                      {t.input} → {t.expected}
+                    </code>
+                    <p>{t.trace}</p>
+                  </div>
+                ))}
+              </details>
+            )}
+          </div>
+        )}
+        {busy && !r ? (
           <div className="empty">
             <LoaderCircle className="spin" />
             Checking {file.name}…

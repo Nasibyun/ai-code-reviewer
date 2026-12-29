@@ -150,7 +150,7 @@ def sarif(rows):
                 "tool": {
                     "driver": {
                         "name": "CodeLens",
-                        "semanticVersion": "2.0.0",
+                        "semanticVersion": "2.1.0",
                         "rules": rules,
                     }
                 },
@@ -179,8 +179,11 @@ def main(argv=None):
         return 2
     if args.format == "text":
         for row in rows:
+            score = (
+                "Invalid syntax" if row["score"] is None else str(row["score"]) + "/100"
+            )
             print(
-                f"{row['path']} · {row['score']}/100 · {len(row['issues'])} {'new ' if args.base else ''}findings · {row['resolved']} resolved"
+                f"{row['path']} · {score} · {len(row['issues'])} {'new ' if args.base else ''}findings · {row['resolved']} resolved"
             )
             for issue in row["issues"]:
                 print(

@@ -29,6 +29,20 @@ class Rule:
 
 
 RULES = {
+    "CPP001": Rule(
+        "medium",
+        "Data flow",
+        "Unused local variable",
+        "An initialized scalar has no references in this function.",
+        "Check the counter and return value before removing the declaration.",
+    ),
+    "CPP002": Rule(
+        "high",
+        "Logic",
+        "Running total used as a counter",
+        "An extra increment changes subsequent prefix values and the final result.",
+        "Keep the running total and event count separate. Verify the intended output before applying both changes.",
+    ),
     "SYN001": Rule(
         "high",
         "Syntax",

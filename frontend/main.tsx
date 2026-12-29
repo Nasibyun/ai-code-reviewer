@@ -43,6 +43,7 @@ import {
   type Doc,
   type Snapshot,
 } from "./data";
+import { detectedLanguage } from "./detect";
 import Editor from "./Editor";
 import Results from "./Results";
 import "./theme.css";
@@ -68,6 +69,7 @@ const empty: Issue[] = [];
 const pages = ["Workspace", "History", "Rule library"];
 const nav = [PanelsTopLeft, History, BookOpen];
 function App({ config }: { config: Config }) {
+  const [problemDraft, setDraft] = useState("");
   const [files, setFiles] = useState<Doc[]>(examples);
   const [active, setActive] = useState(examples[0].id);
   const file = files.find((f) => f.id === active)!;
@@ -107,12 +109,47 @@ function App({ config }: { config: Config }) {
     );
   }
   function cancel() {
+    if (pending.current)
+      setFiles((old) =>
+        old.map((f) =>
+          f.latest?.report.aiStatus === "pending"
+            ? {
+                ...f,
+                latest: {
+                  ...f.latest,
+                  report: {
+                    ...f.latest.report,
+                    aiStatus: "cancelled",
+                    notice: "Gemini review cancelled. Local findings only.",
+                  },
+                },
+              }
+            : f,
+        ),
+      );
+
     pending.current?.abort();
     pending.current = null;
     loading(false);
   }
   async function review(d: Doc, cloud = ai, reveal = false) {
     cancel();
+    const detected = d.auto ? detectedLanguage(d.code) : undefined;
+    if (detected && detected !== d.lang) {
+      d = {
+        ...d,
+        lang: detected,
+        name: d.name.replace(/\.[^.]+$/, "." + ext(detected)),
+        latest: undefined,
+        base: undefined,
+      };
+      edit(d.id, d);
+      notify(
+        "Detected " +
+          config.languages[detected][0] +
+          ". Change the language below the editor if needed.",
+      );
+    }
     if (!d.code.trim()) {
       notify("Add code to the editor first.");
       return;
@@ -122,7 +159,36 @@ function App({ config }: { config: Config }) {
     loading(true);
     expand(false);
     try {
-      const result = await requestReview(d, cloud, controller.signal);
+      let result = await requestReview(d, false, controller.signal);
+      if (controller.signal.aborted) return;
+      if (cloud && result.score !== null) {
+        const preview = {
+          code: d.code,
+          report: { ...result, aiStatus: "pending" },
+        };
+        edit(d.id, { latest: preview });
+        select(result.issues[0]);
+        setTab("Findings");
+        if (window.innerWidth <= 850 && reveal)
+          document.querySelector(".results")?.scrollIntoView();
+        try {
+          result = await requestReview(d, true, controller.signal);
+        } catch {
+          if (controller.signal.aborted) return;
+          result = {
+            ...result,
+            aiStatus: "connection",
+            notice:
+              "The AI request was interrupted. Your local findings are available.",
+          };
+        }
+      } else if (cloud) {
+        result = {
+          ...result,
+          notice:
+            "Check the selected language and syntax. Nothing was sent to Gemini.",
+        };
+      }
       if (controller.signal.aborted) return;
       const snap = { report: result, code: d.code };
       edit(d.id, { base: d.base || snap, latest: snap });
@@ -170,7 +236,8 @@ function App({ config }: { config: Config }) {
   }
   function close() {
     const keep = files.filter((f) => f.id !== active);
-    if (!keep.length) keep.push(doc("untitled.py", "python"));
+    if (!keep.length)
+      keep.push({ ...doc("untitled.py", "python"), auto: true });
     undoStack.current.delete(active);
     setFiles(keep);
     activate(keep[0]);
@@ -178,7 +245,13 @@ function App({ config }: { config: Config }) {
   }
   function newDoc() {
     add([
-      doc("untitled-" + (files.length + 1) + "." + ext(file.lang), file.lang),
+      {
+        ...doc(
+          "untitled-" + (files.length + 1) + "." + ext(file.lang),
+          file.lang,
+        ),
+        auto: true,
+      },
     ]);
   }
   async function upload(list: FileList | null) {
@@ -205,7 +278,24 @@ function App({ config }: { config: Config }) {
     if (file.code === code) return;
     cancel();
     undoStack.current.delete(file.id);
-    edit(file.id, { code });
+    const suggested =
+      file.auto && code.length - file.code.length > 16
+        ? detectedLanguage(code)
+        : undefined;
+    if (suggested && suggested !== file.lang) {
+      edit(file.id, {
+        code,
+        lang: suggested,
+        name: file.name.replace(/\.[^.]+$/, "." + ext(suggested)),
+        latest: undefined,
+        base: undefined,
+      });
+      notify(
+        "Detected " +
+          config.languages[suggested][0] +
+          ". You can change it below the editor.",
+      );
+    } else edit(file.id, { code });
     select(undefined);
   }
   function apply(i: Issue) {
@@ -244,6 +334,7 @@ function App({ config }: { config: Config }) {
     undoStack.current.delete(file.id);
     edit(file.id, {
       lang,
+      auto: false,
       name: file.name.replace(/\.[^.]+$/, "") + "." + ext(lang),
       latest: undefined,
       base: undefined,
@@ -365,7 +456,19 @@ function App({ config }: { config: Config }) {
           }}
         >
           <div className="toolbar">
-            <h1>Code review</h1>
+            <div className="reviewTitle">
+              <h1>Code review</h1>
+              <button
+                className={"taskButton " + (file.problem ? "on" : "")}
+                onClick={() => {
+                  setDraft(file.problem || "");
+                  show("Problem statement");
+                }}
+              >
+                <BookOpen size={15} />
+                {file.problem ? "Edit problem" : "Add problem"}
+              </button>
+            </div>
             <div className="actions">
               <input
                 hidden
@@ -522,6 +625,7 @@ function App({ config }: { config: Config }) {
               }}
               file={file}
               report={report}
+              retry={() => review(file, ai, true)}
               busy={busy}
               selected={selected}
               select={focus}
@@ -570,7 +674,11 @@ function App({ config }: { config: Config }) {
                 <span>{new Date(h.time).toLocaleTimeString()}</span>
                 <div className="spacer" />
                 <span>{h.snapshot.report.issues.length} findings</span>
-                <code>{h.snapshot.report.score}/100</code>
+                <code>
+                  {h.snapshot.report.score === null
+                    ? "Syntax error"
+                    : h.snapshot.report.score + "/100"}
+                </code>
                 <ArrowUpRight size={16} />
               </button>
             ))}
@@ -633,7 +741,43 @@ function App({ config }: { config: Config }) {
               <X />
             </button>
           </div>
-          {dialog === "Review settings" ? (
+          {dialog === "Problem statement" ? (
+            <>
+              <p>
+                Tell Gemini what this file should do. Include constraints,
+                example inputs and expected results.
+              </p>
+              <textarea
+                className="problem"
+                aria-label="Problem statement"
+                placeholder="What should the function return? Add a failing example if you have one."
+                value={problemDraft}
+                onChange={(e) => setDraft(e.target.value)}
+                maxLength={5000}
+              />
+              <p>
+                {problemDraft.length}/5000 ·{" "}
+                {ai
+                  ? "Sent to Google with this file on the next manual AI review."
+                  : "Only Gemini uses this context. Enable it in review settings to analyze the task."}
+              </p>
+              <button
+                className="primary"
+                onClick={() => {
+                  cancel();
+                  edit(file.id, {
+                    problem: problemDraft.trim(),
+                    latest: undefined,
+                  });
+                  show("");
+                  select(undefined);
+                  setTab("Findings");
+                }}
+              >
+                Save problem
+              </button>
+            </>
+          ) : dialog === "Review settings" ? (
             <>
               <p>
                 Local checks run on this CodeLens server. Source stays in tab
@@ -651,8 +795,9 @@ function App({ config }: { config: Config }) {
               <p>
                 {!config.ai &&
                   "Set GOOGLE_API_KEY on the server and restart to enable this option. "}
-                When enabled, pressing Review code sends the active file to
-                Google. Automatic fix checks always run locally.
+                When enabled, pressing Review code sends the active file and any
+                problem statement to Google. Automatic fix checks always run
+                locally.
               </p>
               <button className="primary" onClick={() => show("")}>
                 Done

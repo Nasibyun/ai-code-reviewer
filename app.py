@@ -23,7 +23,7 @@ BASE = Path(__file__).resolve().parent
 DIST = BASE / "dist"
 load_dotenv(BASE / ".env")
 app = FastAPI(
-    title="CodeLens", version="2.0.0", docs_url=None, redoc_url=None, openapi_url=None
+    title="CodeLens", version="2.1.0", docs_url=None, redoc_url=None, openapi_url=None
 )
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 ai_requests = deque()
@@ -34,6 +34,7 @@ class Review(BaseModel):
     language: str = "python"
     filename: str = Field(default="", max_length=255)
     ai: bool = False
+    problem: str = Field(default="", max_length=5000)
 
     @model_validator(mode="after")
     def validate_input(self):
@@ -103,17 +104,25 @@ def config():
 async def review(data: Review):
     started = monotonic()
     result = await run_in_threadpool(analyze, data.code, data.language, data.filename)
-    if data.ai:
+    if data.ai and any(i["rule"] == "SYN001" for i in result["issues"]):
+        result.update(
+            aiStatus="skipped",
+            notice="Check the language selector and syntax first. No code was sent to Gemini.",
+        )
+    elif data.ai:
         now = monotonic()
         while ai_requests and now - ai_requests[0] > 60:
             ai_requests.popleft()
         if len(ai_requests) >= 10:
+            result["aiStatus"] = "rate"
             result["notice"] = (
                 "Gemini request limit reached. Showing local checks. Retry in a minute."
             )
         else:
             ai_requests.append(now)
-            result = await enrich(result, data.code, data.filename)
+            result = await enrich(
+                result, data.code, data.filename, problem=data.problem
+            )
     result["duration"] = max(1, round((monotonic() - started) * 1000))
     return result
 
