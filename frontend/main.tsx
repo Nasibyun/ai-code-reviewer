@@ -39,6 +39,7 @@ import {
   doc,
   updated,
   requestReview,
+  reviewLabel,
   type Config,
   type Issue,
   type Doc,
@@ -837,11 +838,7 @@ function App({ config }: { config: Config }) {
                 <span>{new Date(h.time).toLocaleTimeString()}</span>
                 <div className="spacer" />
                 <span>{h.snapshot.report.issues.length} findings</span>
-                <code>
-                  {h.snapshot.report.score === null
-                    ? "Syntax error"
-                    : h.snapshot.report.score + "/100"}
-                </code>
+                <code>{reviewLabel(h.snapshot.report)}</code>
                 <ArrowUpRight size={16} />
               </button>
             ))}

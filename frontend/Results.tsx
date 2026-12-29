@@ -24,6 +24,7 @@ import {
   patchFile,
   download,
   markdown,
+  displayFlags,
   type Report,
   type Doc,
   type Issue,
@@ -217,10 +218,7 @@ export default function Results({
   );
   const origin = file.origin?.text === file.code ? file.origin : undefined;
   const unscoped = r?.engine === "hybrid" && r.hasProblem === false;
-  const flagCount =
-    !!r &&
-    r.score !== null &&
-    (unscoped || !!origin || (r?.engine === "local" && !!r.aiStatus));
+  const flagCount = !!r && r.score !== null && (!!origin || displayFlags(r));
   const base = file.base;
   const changed = base && file.code !== base.code;
   const diff =
@@ -241,7 +239,9 @@ export default function Results({
     if (r.score === null) return "Check syntax";
     if (origin?.solution) return "Solution checks";
     if (unscoped) return "Code observations";
-    if (flagCount) return "Local checks";
+    if (!issues.length) return "No issues flagged";
+    if (flagCount)
+      return r.engine === "local" ? "Local checks" : "Review findings";
     return issues.some((i) => i.severity === "high")
       ? "High priority"
       : "Review score";
@@ -364,6 +364,19 @@ export default function Results({
               <div className="menu">
                 {r && (
                   <>
+                    {file.latest?.solution?.code && (
+                      <button
+                        onClick={() => {
+                          download(
+                            "fix-" + file.name,
+                            file.latest!.solution!.code,
+                          );
+                          show("");
+                        }}
+                      >
+                        Download solution
+                      </button>
+                    )}
                     <button
                       onClick={() => {
                         download(file.name + ".md", markdown(file, r));

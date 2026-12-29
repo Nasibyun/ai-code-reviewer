@@ -57,10 +57,18 @@ with sync_playwright() as pw:
     page.get_by_text("Review code", exact=False).first.click()
     expect(score).to_have_text("95")
     click("Apply fix")
-    expect(score).to_have_text("100")
+    expect(score).to_have_text("0")
+    expect(page.locator(".ring small")).to_have_text("flags")
+    click("Export results")
+    with page.expect_download() as dl:
+        click("Markdown report")
+    markdown = dl.value.path().read_text()
+    assert "0 flags" in markdown and "100/100" not in markdown
     click("History")
+    expect(page.locator(".record").first).to_contain_text("0 flags")
     page.locator(".record").first.click()
-    expect(score).to_have_text("100")
+    expect(score).to_have_text("0")
+    expect(page.locator(".ring small")).to_have_text("flags")
     click("Rule library")
     page.locator(".search input").fill("PY001")
     expect(page.locator("details")).to_have_count(1)
@@ -161,6 +169,13 @@ with sync_playwright() as pw:
     click("Copy suggested code")
     expect(page.locator(".solutionCard")).to_contain_text("Copied")
     assert "return ans;" in page.evaluate("navigator.clipboard.readText()")
+    click("Export results")
+    with page.expect_download() as dl:
+        click("Download solution")
+    assert dl.value.suggested_filename.endswith(".cpp")
+    assert dl.value.path().read_text() == page.evaluate(
+        "navigator.clipboard.readText()"
+    )
     click("Metrics")
     page.get_by_role("button", name="Findings").first.click()
     expect(page.locator(".solutionCard")).to_be_visible()

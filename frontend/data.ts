@@ -172,6 +172,21 @@ export function patchFile(d: Doc) {
     { context: 3 },
   );
 }
+// A clean static scan does not verify that the program solves its task.
+export function displayFlags(r: Report) {
+  return (
+    r.score !== null &&
+    (r.issues.length === 0 ||
+      (r.engine === "hybrid" && r.hasProblem === false) ||
+      (r.engine === "local" && !!r.aiStatus))
+  );
+}
+export function reviewLabel(r: Report) {
+  if (r.score === null) return "Syntax error";
+  if (displayFlags(r))
+    return r.issues.length + (r.issues.length === 1 ? " flag" : " flags");
+  return r.score + "/100";
+}
 export function download(name: string, text: string) {
   const url = URL.createObjectURL(
     new Blob([text], { type: "text/plain;charset=utf-8" }),
@@ -179,7 +194,9 @@ export function download(name: string, text: string) {
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
+  document.body.append(a);
   a.click();
+  a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 export function markdown(d: Doc, r: Report) {
@@ -187,9 +204,9 @@ export function markdown(d: Doc, r: Report) {
     s.replace(/[\\\x60*_[\]<>!#|~]/g, "\\$&").replace(/[\n\r]/g, " ");
   return [
     "# CodeLens review · " + safe(d.name),
-    (r.score === null
-      ? "Syntax error · no score"
-      : "Static review score " + r.score + "/100") +
+    (r.score === null || displayFlags(r)
+      ? reviewLabel(r)
+      : "Static review score " + reviewLabel(r)) +
       " · " +
       r.engine +
       " · " +
