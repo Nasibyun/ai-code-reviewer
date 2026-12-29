@@ -173,3 +173,118 @@ def test_solution_failure_details(monkeypatch, reason, status):
     r = call(REQUEST)
     assert r.status_code == status
     assert r.json() == {"detail": "Try again."}
+
+
+def run_candidate(handler):
+    return asyncio.run(
+        propose(
+            REQUEST["code"],
+            REQUEST["language"],
+            REQUEST["filename"],
+            REQUEST["problem"],
+            REQUEST["review"],
+            httpx.MockTransport(handler),
+        )
+    )
+
+
+def answer_with_lines(lines):
+    data = {key: value for key, value in ANSWER.items() if key != "code"}
+    raw = json.dumps({**data, "lines": lines})
+    return httpx.Response(
+        200,
+        json={
+            "candidates": [
+                {"content": {"parts": [{"text": "```json\n" + raw + "\n```"}]}}
+            ]
+        },
+    )
+
+
+def test_large_line_limit_only_enforced_locally(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODELS", "one")
+
+    def google(req):
+        config = json.loads(req.content)["generationConfig"]
+        assert config["responseJsonSchema"]["properties"]["lines"] == {
+            "type": "array",
+            "items": {"type": "string"},
+        }
+        return answer_with_lines([ANSWER["code"]] + [""] * 2500)
+
+    result = run_candidate(google)
+    assert result["aiStatus"] == "format" and "data" not in result
+
+
+def test_400_retries_same_model_with_plain_json_then_validates(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODELS", "one")
+    requests = []
+
+    def google(req):
+        payload = json.loads(req.content)
+        requests.append((req.url.path, payload))
+        if len(requests) == 1:
+            assert "responseJsonSchema" in payload["generationConfig"]
+            return httpx.Response(
+                400,
+                json={
+                    "error": {
+                        "status": "INVALID_ARGUMENT",
+                        "message": "Schema has too many states.",
+                    }
+                },
+            )
+        assert req.url.path == requests[0][0]
+        assert payload["contents"] == requests[0][1]["contents"]
+        assert payload["generationConfig"] == {"maxOutputTokens": 4096}
+        assert '"lines"' in payload["systemInstruction"]["parts"][0]["text"]
+        return answer_with_lines([ANSWER["code"]])
+
+    result = run_candidate(google)
+    assert result["data"].model_dump() == ANSWER
+    assert [a["status"] for a in result["aiAttempts"]] == ["invalid_argument", "ok"]
+    assert result["aiAttempts"][1]["mode"] == "plain"
+
+
+def test_compatibility_retry_keeps_syntax_checks_and_model_order(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODELS", "first,second")
+    seen = []
+
+    def google(req):
+        config = json.loads(req.content)["generationConfig"]
+        seen.append(
+            (req.url.path.split("/")[-1].split(":")[0], "responseJsonSchema" in config)
+        )
+        if len(seen) == 1:
+            return httpx.Response(400, json={})
+        return answer_with_lines(["def broken(" if len(seen) == 2 else ANSWER["code"]])
+
+    result = run_candidate(google)
+    assert seen == [("first", True), ("first", False), ("second", False)]
+    assert result["data"].code == ANSWER["code"]
+    assert result["aiAttempts"][1]["status"] == "format"
+
+
+def test_repeated_400_is_bounded_and_private(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODELS", "first,second")
+    result = run_candidate(
+        lambda req: httpx.Response(
+            400,
+            json={"error": {"status": "INVALID_ARGUMENT", "message": "private-code"}},
+        )
+    )
+    assert len(result["aiAttempts"]) == 3
+    assert "HTTP 400" in result["notice"] and "private-code" not in str(result)
+    assert "plain JSON" in result["notice"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"status": "PERMISSION_DENIED"},
+        {"status": "INVALID_ARGUMENT", "details": [{"reason": "API_KEY_INVALID"}]},
+    ],
+)
+def test_no_compatibility_retry_for_credentials(error):
+    result = run_candidate(lambda req: httpx.Response(400, json={"error": error}))
+    assert result["aiStatus"] == "access" and len(result["aiAttempts"]) == 1

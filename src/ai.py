@@ -100,18 +100,31 @@ def failure(report, reason, message):
 def provider_error(report, response):
     status = response.status_code
     try:
+        error = response.json().get("error", {})
         codes = {
-            d.get("reason")
-            for d in response.json().get("error", {}).get("details", [])
-            if isinstance(d, dict)
+            d["reason"]
+            for d in error.get("details", [])
+            if isinstance(d, dict) and isinstance(d.get("reason"), str)
         }
+        if isinstance(error.get("status"), str):
+            codes.add(error["status"])
     except (ValueError, AttributeError, TypeError):
         codes = set()
-    if status in (401, 403) or "API_KEY_INVALID" in codes:
+    if (
+        status in (401, 403)
+        or codes.intersection({"PERMISSION_DENIED", "UNAUTHENTICATED"})
+        or any(code.startswith("API_KEY_") for code in codes)
+    ):
         return failure(
             report,
             "access",
             "Gemini rejected access. Check GOOGLE_API_KEY and its API permissions on the server.",
+        )
+    if status == 400 and (not codes or "INVALID_ARGUMENT" in codes):
+        return failure(
+            report,
+            "invalid_argument",
+            "Gemini rejected the request (HTTP 400). Try a shorter example or check the configured model.",
         )
     if status in (408, 504):
         return failure(report, "timeout", f"Google timed out (HTTP {status}).")
@@ -165,23 +178,24 @@ def model_order():
     return names
 
 
-def payload_for(model, source, system, schema):
+def payload_for(model, source, system, schema, *, plain=False):
     # Complete replacements need more output room than line-level findings.
     config = {"maxOutputTokens": 8192 if "lines" in schema["properties"] else 4096}
     payload = {"generationConfig": config}
-    if model.startswith("gemma-"):
-        # Keep the same response contract for plain-text models.
-        text = (
-            system
-            + "\nRequired JSON schema:\n"
-            + json.dumps(schema)
-            + "\nInput:\n"
-            + source
+    text = source
+    if plain or model.startswith("gemma-"):
+        # Describe the contract in text without asking the API to compile it.
+        system += "\nReturn only a JSON object matching this schema:\n" + json.dumps(
+            schema
         )
+        if plain:
+            config["maxOutputTokens"] = 4096
     else:
         config.update(responseMimeType="application/json", responseJsonSchema=schema)
+    if model.startswith("gemma-"):
+        text = system + "\nInput:\n" + source
+    else:
         payload["systemInstruction"] = {"parts": [{"text": system}]}
-        text = source
     payload["contents"] = [{"role": "user", "parts": [{"text": text}]}]
     return payload
 
@@ -295,7 +309,9 @@ expected result or an appropriate verification step. Never claim tests ran. Retu
 SOLUTION_SCHEMA = record(
     {
         **{k: STRING for k in Solution.model_fields if k != "code"},
-        "lines": {"type": "array", "items": STRING, "maxItems": 2500},
+        # Large maxItems values expand Gemini's output grammar. Enforce the
+        # editor's 2,500-line limit in validate() and prepare_solution() only.
+        "lines": {"type": "array", "items": STRING},
     }
 )
 
@@ -362,6 +378,7 @@ async def generate(source, system, schema, validate, transport):
             "Check GOOGLE_API_KEY and the model names in GEMINI_MODEL or GEMINI_MODELS.",
         )
     unchanged = None
+    plain = False
     attempts = report["aiAttempts"] = []
     try:
         async with (
@@ -379,11 +396,24 @@ async def generate(source, system, schema, validate, transport):
                     if model in DEFAULT_MODELS
                     else f"configured model {index + 1}"
                 )
-                attempt = {"model": label, "status": "timeout"}
-                attempts.append(attempt)
-                result = await request_model(
-                    client, model, payload_for(model, source, system, schema), validate
-                )
+                while True:
+                    payload = payload_for(model, source, system, schema, plain=plain)
+                    structured = "responseJsonSchema" in payload["generationConfig"]
+                    attempt = {"model": label, "status": "timeout"}
+                    if not structured:
+                        attempt["mode"] = "plain"
+                    attempts.append(attempt)
+                    result = await request_model(client, model, payload, validate)
+                    if not (
+                        structured
+                        and isinstance(result, dict)
+                        and result["aiStatus"] == "invalid_argument"
+                    ):
+                        break
+                    # One compatibility retry across the entire request. Keep
+                    # the same model, validation, source and total deadline.
+                    attempt["status"] = "invalid_argument"
+                    plain = True
                 if isinstance(result, Solution) and not result.code.strip():
                     # Keep the explanation if no other model offers valid code.
                     attempt["status"] = "unchanged"
@@ -405,7 +435,10 @@ async def generate(source, system, schema, validate, transport):
         message = f"AI request reached the {TOTAL_SECONDS}-second limit. Local findings are available."
     if unchanged is not None and status == "unchanged":
         return {**report, "data": unchanged}
-    details = ", ".join(f"{a['model']} ({a['status']})" for a in attempts)
+    details = ", ".join(
+        f"{a['model']} ({'plain JSON, ' if a.get('mode') == 'plain' else ''}{a['status']})"
+        for a in attempts
+    )
     return failure(
         report, status, f"{message} Attempts: {details}." if details else message
     )

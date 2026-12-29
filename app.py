@@ -25,7 +25,7 @@ BASE = Path(__file__).resolve().parent
 DIST = BASE / "dist"
 load_dotenv(BASE / ".env")
 app = FastAPI(
-    title="CodeLens", version="2.4.1", docs_url=None, redoc_url=None, openapi_url=None
+    title="CodeLens", version="2.4.2", docs_url=None, redoc_url=None, openapi_url=None
 )
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 ai_requests = deque()

@@ -43,7 +43,9 @@ def ok(text=REVIEW):
 @pytest.mark.parametrize("failure", ["slow", "read", "bad JSON", 404, 429, 503, 504])
 def test_next_model_after_failure(monkeypatch, failure):
     seen = []
-    monkeypatch.setattr(ai, "ATTEMPT_SECONDS", 0.05)
+    normal_timeout = ai.ATTEMPT_SECONDS
+    if failure == "slow":
+        monkeypatch.setattr(ai, "ATTEMPT_SECONDS", 0.05)
 
     async def google(req):
         assert req.headers["x-goog-api-key"] == KEY
@@ -53,6 +55,8 @@ def test_next_model_after_failure(monkeypatch, failure):
         assert source["problem"] == "divide" and source["lines"] == [[1, CODE]]
         if len(seen) == 1:
             if failure == "slow":
+                # Only the intentionally stalled request needs a short deadline.
+                monkeypatch.setattr(ai, "ATTEMPT_SECONDS", normal_timeout)
                 await asyncio.sleep(1)
             if failure == "read":
                 raise httpx.ReadTimeout("mock")
