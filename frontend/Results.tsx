@@ -166,6 +166,7 @@ function Changes({
   );
 }
 type Props = {
+  solutionPanel?: React.ReactNode;
   retry: () => void;
   goTo: (line: number) => void;
   file: Doc;
@@ -180,6 +181,7 @@ type Props = {
   setTab: (s: string) => void;
 };
 export default function Results({
+  solutionPanel,
   retry,
   goTo,
   file,
@@ -476,6 +478,7 @@ export default function Results({
             )}
           </div>
         )}
+        {tab === "Findings" && solutionPanel}
         {busy && !r ? (
           <div className="empty">
             <LoaderCircle className="spin" />

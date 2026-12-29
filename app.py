@@ -4,6 +4,7 @@ import os
 from collections import deque
 from pathlib import Path
 from time import monotonic
+from typing import Literal
 
 import uvicorn
 from dotenv import load_dotenv
@@ -15,7 +16,7 @@ from pydantic import BaseModel, Field, model_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.gzip import GZipMiddleware
 
-from src.ai import enrich
+from src.ai import enrich, propose
 from src.engine import analyze
 from src.rules import LANGUAGES, RULES, WEIGHTS
 
@@ -23,7 +24,7 @@ BASE = Path(__file__).resolve().parent
 DIST = BASE / "dist"
 load_dotenv(BASE / ".env")
 app = FastAPI(
-    title="CodeLens", version="2.1.0", docs_url=None, redoc_url=None, openapi_url=None
+    title="CodeLens", version="2.2.0", docs_url=None, redoc_url=None, openapi_url=None
 )
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 ai_requests = deque()
@@ -99,6 +100,36 @@ def config():
     }
 
 
+LIMIT_MESSAGE = "Gemini request limit reached. Retry in a minute."
+
+
+def reserve_ai_request():
+    now = monotonic()
+    while ai_requests and now - ai_requests[0] > 60:
+        ai_requests.popleft()
+    if len(ai_requests) >= 10:
+        return False
+    ai_requests.append(now)
+    return True
+
+
+class SolutionRequest(Review):
+    ai: Literal[True] = Field(...)
+    review: str = Field(min_length=1, max_length=5000, pattern=r"\S")
+
+
+@app.post("/api/solution")
+async def solution(data: SolutionRequest):
+    if not reserve_ai_request():
+        return error(LIMIT_MESSAGE, 429)
+    result = await propose(
+        data.code, data.language, data.filename, data.problem, data.review
+    )
+    if "data" not in result:
+        return error(result["notice"], 502)
+    return result["data"]
+
+
 @app.post("/review")
 @app.post("/api/review")
 async def review(data: Review):
@@ -110,19 +141,12 @@ async def review(data: Review):
             notice="Check the language selector and syntax first. No code was sent to Gemini.",
         )
     elif data.ai:
-        now = monotonic()
-        while ai_requests and now - ai_requests[0] > 60:
-            ai_requests.popleft()
-        if len(ai_requests) >= 10:
-            result["aiStatus"] = "rate"
-            result["notice"] = (
-                "Gemini request limit reached. Showing local checks. Retry in a minute."
-            )
-        else:
-            ai_requests.append(now)
+        if reserve_ai_request():
             result = await enrich(
                 result, data.code, data.filename, problem=data.problem
             )
+        else:
+            result.update(aiStatus="rate", notice=LIMIT_MESSAGE)
     result["duration"] = max(1, round((monotonic() - started) * 1000))
     return result
 

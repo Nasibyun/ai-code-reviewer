@@ -98,5 +98,89 @@ with sync_playwright() as pw:
     page.get_by_text("Review code", exact=False).first.click()
     expect(page.locator(".ring small")).to_have_text("unscored")
     assert not errors, errors
+    # Mock the two remote responses separately. No real model or key is used.
+    calls = []
+
+    def config(route):
+        data = route.fetch().json()
+        data["ai"] = True
+        route.fulfill(json=data)
+
+    def review(route):
+        payload = route.request.post_data_json
+        if not payload["ai"]:
+            return route.continue_()
+        payload["ai"] = False
+        local = route.fetch(post_data=payload).json()
+        local.update(
+            engine="hybrid",
+            aiStatus="complete",
+            summary="The answer counter is unused.",
+            complexity="O(n) time and space.",
+        )
+        route.fulfill(json=local)
+
+    def solution(route):
+        payload = route.request.post_data_json
+        calls.append(payload)
+        route.fulfill(
+            json={
+                "code": cpp.replace("sum++;", "ans++;").replace(
+                    "return sum;", "return ans;"
+                ),
+                "explanation": "Count new lights separately so the prefix sum tracks only existing coverage.",
+                "time": "O(n) for two passes",
+                "space": "O(n) for the difference array",
+                "test": "For [0, 0, 0, 0], expect 2 extra lights.",
+            }
+        )
+
+    page.route("**/api/config", config)
+    page.route("**/api/review", review)
+    page.route("**/api/solution", solution)
+    page.set_viewport_size({"width": 1440, "height": 930})
+    page.reload(wait_until="networkidle")
+    click("New file")
+    page.locator(".cm-content").fill(cpp)
+    click("Review settings")
+    page.get_by_label("Include Gemini review").check()
+    click("Done")
+    click("Add problem")
+    page.locator(".problem").fill("Count additional lights.")
+    click("Save problem")
+    page.keyboard.press("Control+Enter")
+    expect(page.get_by_text("Show better solution")).to_be_visible()
+    assert not calls
+    click("Show better solution")
+    expect(page.locator(".solutionCard")).to_be_visible()
+    assert len(calls) == 1 and calls[0]["problem"] == "Count additional lights."
+    assert "answer counter" in calls[0]["review"] and calls[0]["language"] == "cpp"
+    expect(page.locator(".solutionCode")).to_contain_text("return ans;")
+    expect(page.locator(".source .cm-content")).to_contain_text("return sum;")
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    click("Copy suggested code")
+    expect(page.locator(".solutionCard")).to_contain_text("Copied")
+    assert "return ans;" in page.evaluate("navigator.clipboard.readText()")
+    click("Metrics")
+    page.get_by_role("button", name="Findings").first.click()
+    expect(page.locator(".solutionCard")).to_be_visible()
+    assert len(calls) == 1
+    for width in (1440, 390, 320):
+        page.set_viewport_size({"width": width, "height": 900})
+        expect(page.locator(".solutionCard")).to_be_visible()
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth"
+        )
+        if os.getenv("SCREEN_DIR"):
+            page.locator(".solutionCard").screenshot(
+                path=os.environ["SCREEN_DIR"] + "/solution" + str(width) + ".png"
+            )
+    click("Open in new tab")
+    expect(page.locator(".source .cm-content")).to_contain_text("return ans;")
+    click("untitled-4.cpp")
+    expect(page.locator(".source .cm-content")).to_contain_text("return sum;")
+    page.locator(".source .cm-content").fill("int answer = 1;")
+    expect(page.locator(".solutionCard")).to_have_count(0)
+    assert not errors, errors
     browser.close()
     print("Browser workflow passed.")

@@ -46,6 +46,7 @@ import {
 import { detectedLanguage } from "./detect";
 import Editor from "./Editor";
 import Results from "./Results";
+import SolutionPanel from "./Solution";
 import "./theme.css";
 
 function Logo({ lang }: { lang: string }) {
@@ -198,7 +199,7 @@ function App({ config }: { config: Config }) {
           ...h,
         ].slice(0, 25),
       );
-      select(result.issues[0]);
+      select(result.engine === "hybrid" ? undefined : result.issues[0]);
       setTab("Findings");
       if (window.innerWidth <= 850 && reveal)
         document
@@ -218,7 +219,11 @@ function App({ config }: { config: Config }) {
     cancel();
     setPage(0);
     setActive(d.id);
-    select(d.latest?.report.issues[0]);
+    select(
+      d.latest?.report.engine === "hybrid"
+        ? undefined
+        : d.latest?.report.issues[0],
+    );
     setTab("Findings");
     setJump(undefined);
     if (!d.latest && examples.some((e) => e.id === d.id && e.code === d.code))
@@ -616,6 +621,42 @@ function App({ config }: { config: Config }) {
               </div>
             </section>
             <Results
+              solutionPanel={
+                !busy &&
+                file.latest &&
+                report?.engine === "hybrid" &&
+                report.summary &&
+                (ai || file.latest.solution) ? (
+                  <SolutionPanel
+                    key={file.id}
+                    file={file}
+                    snapshot={file.latest}
+                    save={(solution) =>
+                      setFiles((old) =>
+                        old.map((f) =>
+                          f.id === file.id &&
+                          f.latest === file.latest &&
+                          f.latest &&
+                          f.code === file.code
+                            ? { ...f, latest: { ...f.latest, solution } }
+                            : f,
+                        ),
+                      )
+                    }
+                    open={(code) => {
+                      const name = "solution-" + file.name.slice(-246);
+                      add([
+                        {
+                          ...doc(name, file.lang, code),
+                          problem: file.problem,
+                        },
+                      ]);
+                      if (window.innerWidth <= 850)
+                        document.querySelector(".source")?.scrollIntoView();
+                    }}
+                  />
+                ) : null
+              }
               goTo={(line) => {
                 setJump({ line });
                 if (window.innerWidth <= 850)
@@ -796,8 +837,9 @@ function App({ config }: { config: Config }) {
                 {!config.ai &&
                   "Set GOOGLE_API_KEY on the server and restart to enable this option. "}
                 When enabled, pressing Review code sends the active file and any
-                problem statement to Google. Automatic fix checks always run
-                locally.
+                problem statement to Google. Show better solution sends them
+                again with the review only when requested. Automatic fix checks
+                always run locally.
               </p>
               <button className="primary" onClick={() => show("")}>
                 Done

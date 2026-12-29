@@ -46,7 +46,14 @@ export type Config = {
   rules: Record<string, Rule>;
   weights: Record<Level, number>;
 };
-export type Snapshot = { code: string; report: Report };
+export type Solution = {
+  code: string;
+  explanation: string;
+  time: string;
+  space: string;
+  test: string;
+};
+export type Snapshot = { code: string; report: Report; solution?: Solution };
 export type Doc = {
   id: number;
   name: string;

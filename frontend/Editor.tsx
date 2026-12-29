@@ -243,3 +243,35 @@ export default function Editor(props: Props) {
   }, [jump]);
   return <div className="editor" ref={host} />;
 }
+
+export function ReadOnlyCode({ code, lang }: { code: string; lang: string }) {
+  const host = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const mode = new Compartment();
+    const view = new EditorView({
+      parent: host.current!,
+      doc: code,
+      extensions: [
+        EditorState.readOnly.of(true),
+        EditorView.editable.of(false),
+        EditorView.contentAttributes.of({
+          tabindex: "0",
+          "aria-label": "Proposed code",
+        }),
+        syntaxHighlighting(syntax),
+        mode.of([]),
+      ],
+    });
+    let active = true;
+    language(lang)
+      .then((support) => {
+        if (active) view.dispatch({ effects: mode.reconfigure(support) });
+      })
+      .catch(() => console.warn("Syntax highlighting could not load."));
+    return () => {
+      active = false;
+      view.destroy();
+    };
+  }, [lang, code]);
+  return <div className="editor solutionCode" ref={host} />;
+}
