@@ -18,13 +18,14 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from src.ai import enrich, propose
 from src.engine import analyze
+from src.formatting import FormatError, format_code
 from src.rules import LANGUAGES, RULES, WEIGHTS
 
 BASE = Path(__file__).resolve().parent
 DIST = BASE / "dist"
 load_dotenv(BASE / ".env")
 app = FastAPI(
-    title="CodeLens", version="2.2.0", docs_url=None, redoc_url=None, openapi_url=None
+    title="CodeLens", version="2.4.0", docs_url=None, redoc_url=None, openapi_url=None
 )
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 ai_requests = deque()
@@ -113,6 +114,14 @@ def reserve_ai_request():
     return True
 
 
+@app.post("/api/format")
+def format_source(data: Review):
+    try:
+        return {"code": format_code(data.code, data.language)}
+    except FormatError as exc:
+        return error(str(exc), 422)
+
+
 class SolutionRequest(Review):
     ai: Literal[True] = Field(...)
     review: str = Field(min_length=1, max_length=5000, pattern=r"\S")
@@ -120,13 +129,21 @@ class SolutionRequest(Review):
 
 @app.post("/api/solution")
 async def solution(data: SolutionRequest):
+    if not data.problem.strip():
+        return error(
+            "Describe what the solution must do or use Format code to keep the current calculation.",
+            422,
+        )
     if not reserve_ai_request():
         return error(LIMIT_MESSAGE, 429)
     result = await propose(
         data.code, data.language, data.filename, data.problem, data.review
     )
     if "data" not in result:
-        return error(result["notice"], 502)
+        status = {"quota": 429, "timeout": 504, "configuration": 503}.get(
+            result["aiStatus"], 502
+        )
+        return error(result["notice"], status)
     return result["data"]
 
 

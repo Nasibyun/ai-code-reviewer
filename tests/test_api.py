@@ -88,7 +88,13 @@ def test_model_validation(line, evidence, edit, expected, monkeypatch):
         )
 
     r = asyncio.run(
-        enrich(analyze("x=1", "python"), "x=1", "", httpx.MockTransport(fake))
+        enrich(
+            analyze("x=1", "python"),
+            "x=1",
+            "",
+            httpx.MockTransport(fake),
+            problem="Set x to 2",
+        )
     )
     assert r["engine"] == "hybrid"
     if expected == "ignored":

@@ -23,6 +23,7 @@ import {
   Trash2,
   CodeXml,
   FileCode2,
+  AlignLeft,
   ArrowUpRight,
 } from "lucide-react";
 import "@fontsource-variable/inter";
@@ -42,11 +43,12 @@ import {
   type Issue,
   type Doc,
   type Snapshot,
+  type Solution,
 } from "./data";
 import { detectedLanguage } from "./detect";
 import Editor from "./Editor";
 import Results from "./Results";
-import SolutionPanel from "./Solution";
+import SolutionPanel, { useSolutionRequests } from "./Solution";
 import "./theme.css";
 
 function Logo({ lang }: { lang: string }) {
@@ -65,7 +67,13 @@ function Logo({ lang }: { lang: string }) {
     <FileCode2 size={16} />
   );
 }
-type Past = { name: string; lang: string; time: number; snapshot: Snapshot };
+type Past = {
+  problem?: string;
+  name: string;
+  lang: string;
+  time: number;
+  snapshot: Snapshot;
+};
 const empty: Issue[] = [];
 const pages = ["Workspace", "History", "Rule library"];
 const nav = [PanelsTopLeft, History, BookOpen];
@@ -75,6 +83,7 @@ function App({ config }: { config: Config }) {
   const [active, setActive] = useState(examples[0].id);
   const file = files.find((f) => f.id === active)!;
   const [selected, select] = useState<Issue>();
+  const [formatting, setFormatting] = useState(false);
   const [busy, loading] = useState(false),
     [ai, useAI] = useState(false),
     [wrap, setWrap] = useState(window.innerWidth <= 650),
@@ -94,8 +103,32 @@ function App({ config }: { config: Config }) {
     modal = useRef<HTMLDialogElement>(null);
   const pending = useRef<AbortController | null>(null);
   const undoStack = useRef(new Map<number, string[]>());
+  const canFormat = ["cpp", "c", "java"].includes(file.lang);
   const report =
     file.code === file.latest?.code ? file.latest?.report : undefined;
+  const solutions = useSolutionRequests(
+    files,
+    ai,
+    (source, snapshot, solution, goal) => {
+      const latest = { ...snapshot, solution };
+      setFiles((old) =>
+        old.map((d) =>
+          d.id === source.id &&
+          d.latest === snapshot &&
+          d.code === snapshot.code
+            ? { ...d, problem: goal, latest }
+            : d,
+        ),
+      );
+      save((old) =>
+        old.map((item) =>
+          item.snapshot === snapshot
+            ? { ...item, problem: goal, snapshot: latest }
+            : item,
+        ),
+      );
+    },
+  );
   const issues = report?.issues || empty;
   const ext = (lang: string) => config.languages[lang][1].split(" ")[0];
   const findLang = (name: string) =>
@@ -132,9 +165,11 @@ function App({ config }: { config: Config }) {
     pending.current?.abort();
     pending.current = null;
     loading(false);
+    setFormatting(false);
   }
   async function review(d: Doc, cloud = ai, reveal = false) {
     cancel();
+    solutions.cancel(d.id);
     const detected = d.auto ? detectedLanguage(d.code) : undefined;
     if (detected && detected !== d.lang) {
       d = {
@@ -160,12 +195,15 @@ function App({ config }: { config: Config }) {
     loading(true);
     expand(false);
     try {
+      const previous =
+        d.latest?.code === d.code ? d.latest.solution : undefined;
       let result = await requestReview(d, false, controller.signal);
       if (controller.signal.aborted) return;
       if (cloud && result.score !== null) {
         const preview = {
           code: d.code,
           report: { ...result, aiStatus: "pending" },
+          solution: previous,
         };
         edit(d.id, { latest: preview });
         select(result.issues[0]);
@@ -191,15 +229,21 @@ function App({ config }: { config: Config }) {
         };
       }
       if (controller.signal.aborted) return;
-      const snap = { report: result, code: d.code };
+      const snap = { report: result, code: d.code, solution: previous };
       edit(d.id, { base: d.base || snap, latest: snap });
       save((h) =>
         [
-          { name: d.name, lang: d.lang, time: Date.now(), snapshot: snap },
+          {
+            name: d.name,
+            lang: d.lang,
+            problem: d.problem,
+            time: Date.now(),
+            snapshot: snap,
+          },
           ...h,
         ].slice(0, 25),
       );
-      select(result.engine === "hybrid" ? undefined : result.issues[0]);
+      select(cloud ? undefined : result.issues[0]);
       setTab("Findings");
       if (window.innerWidth <= 850 && reveal)
         document
@@ -220,7 +264,7 @@ function App({ config }: { config: Config }) {
     setPage(0);
     setActive(d.id);
     select(
-      d.latest?.report.engine === "hybrid"
+      ai || d.latest?.solution || d.latest?.report.engine === "hybrid"
         ? undefined
         : d.latest?.report.issues[0],
     );
@@ -238,6 +282,66 @@ function App({ config }: { config: Config }) {
     }
     setFiles((old) => [...old, ...docs]);
     activate(docs[0]);
+  }
+  function openCopy(source: string, solution?: Solution) {
+    const reused = files.find(
+      (d) =>
+        d.origin?.id === file.id &&
+        d.code === source &&
+        d.problem === file.problem &&
+        d.origin.solution === solution,
+    );
+    if (reused) {
+      activate(reused);
+      if (window.innerWidth <= 850)
+        document.querySelector(".source")?.scrollIntoView();
+      return;
+    }
+    if (files.length >= 15)
+      return notify("Close a tab first. Up to 15 files can be open.");
+    const prefix = solution ? "fix" : "formatted";
+    let count = 1;
+    let name = prefix + "-" + file.name.slice(-240);
+    while (files.some((f) => f.name === name))
+      name = prefix + "-" + ++count + "-" + file.name.slice(-240);
+    const copy: Doc = {
+      ...doc(name, file.lang, source),
+      problem: file.problem,
+      base: file.latest?.code === file.code ? file.latest : undefined,
+      origin: { id: file.id, name: file.name, solution, text: source },
+    };
+    add([copy]);
+    void review(copy, false);
+    if (window.innerWidth <= 850)
+      document.querySelector(".source")?.scrollIntoView();
+  }
+  async function formatCopy() {
+    if (formatting || busy || !file.code.trim()) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setFormatting(true);
+    try {
+      const res = await fetch("/api/format", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ language: file.lang, code: file.code }),
+        signal: controller.signal,
+      });
+      const data = await res.json();
+      if (controller.signal.aborted) return;
+      if (!res.ok) return notify(data.detail || "Could not format this file.");
+      if (data.code === file.code.trimEnd())
+        return notify("This file is already formatted.");
+      openCopy(data.code);
+    } catch {
+      if (!controller.signal.aborted)
+        notify("Could not format this file. Your source is unchanged.");
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null;
+        setFormatting(false);
+      }
+    }
   }
   function close() {
     const keep = files.filter((f) => f.id !== active);
@@ -340,6 +444,7 @@ function App({ config }: { config: Config }) {
     edit(file.id, {
       lang,
       auto: false,
+      origin: undefined,
       name: file.name.replace(/\.[^.]+$/, "") + "." + ext(lang),
       latest: undefined,
       base: undefined,
@@ -521,6 +626,7 @@ function App({ config }: { config: Config }) {
                       className={"file " + (file.id === f.id ? "active" : "")}
                     >
                       <button
+                        title={f.name}
                         onClick={() => {
                           if (f.id !== file.id) activate(f);
                         }}
@@ -551,6 +657,21 @@ function App({ config }: { config: Config }) {
                   <Plus />
                 </button>
                 <div className="spacer" />
+                {canFormat && (
+                  <button
+                    className="icon"
+                    aria-label="Format code"
+                    title="Format code in a new tab · no AI"
+                    disabled={busy || formatting || !file.code.trim()}
+                    onClick={formatCopy}
+                  >
+                    {formatting ? (
+                      <LoaderCircle className="spin" />
+                    ) : (
+                      <AlignLeft />
+                    )}
+                  </button>
+                )}
                 <button
                   className="icon"
                   title="Copy code"
@@ -605,7 +726,9 @@ function App({ config }: { config: Config }) {
                   </select>
                 </label>
                 <span className="divider" />
-                {file.code.split("\n").length} lines
+                {file.code.includes("\n")
+                  ? file.code.split("\n").length + " lines"
+                  : "1 line"}
                 <div className="spacer" />
                 {position}
                 <span className="divider" />
@@ -621,40 +744,38 @@ function App({ config }: { config: Config }) {
               </div>
             </section>
             <Results
+              backToSource={
+                file.origin && files.some((d) => d.id === file.origin?.id)
+                  ? () => activate(files.find((d) => d.id === file.origin?.id)!)
+                  : undefined
+              }
               solutionPanel={
-                !busy &&
-                file.latest &&
-                report?.engine === "hybrid" &&
-                report.summary &&
-                (ai || file.latest.solution) ? (
-                  <SolutionPanel
-                    key={file.id}
-                    file={file}
-                    snapshot={file.latest}
-                    save={(solution) =>
-                      setFiles((old) =>
-                        old.map((f) =>
-                          f.id === file.id &&
-                          f.latest === file.latest &&
-                          f.latest &&
-                          f.code === file.code
-                            ? { ...f, latest: { ...f.latest, solution } }
-                            : f,
-                        ),
-                      )
-                    }
-                    open={(code) => {
-                      const name = "solution-" + file.name.slice(-246);
-                      add([
-                        {
-                          ...doc(name, file.lang, code),
-                          problem: file.problem,
-                        },
-                      ]);
-                      if (window.innerWidth <= 850)
-                        document.querySelector(".source")?.scrollIntoView();
-                    }}
-                  />
+                !busy && file.latest && report ? (
+                  ai || file.latest.solution ? (
+                    <SolutionPanel
+                      key={file.id}
+                      file={file}
+                      snapshot={file.latest}
+                      requests={solutions}
+                      open={(code) => openCopy(code, file.latest?.solution)}
+                    />
+                  ) : (
+                    <div className="askSolution">
+                      {config.ai ? (
+                        <button
+                          className="solutionButton"
+                          onClick={() => show("Review settings")}
+                        >
+                          Enable Gemini for solutions
+                        </button>
+                      ) : (
+                        <small>
+                          Suggested solutions require a Gemini key on the
+                          server.
+                        </small>
+                      )}
+                    </div>
+                  )
                 ) : null
               }
               goTo={(line) => {
@@ -704,6 +825,7 @@ function App({ config }: { config: Config }) {
                   add([
                     {
                       ...doc(h.name, h.lang, h.snapshot.code),
+                      problem: h.problem,
                       latest: h.snapshot,
                       base: h.snapshot,
                     },
@@ -829,7 +951,10 @@ function App({ config }: { config: Config }) {
                   type="checkbox"
                   disabled={!config.ai}
                   checked={ai}
-                  onChange={(e) => useAI(e.target.checked)}
+                  onChange={(e) => {
+                    if (!e.target.checked) cancel();
+                    useAI(e.target.checked);
+                  }}
                 />
                 Include Gemini review
               </label>

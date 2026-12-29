@@ -252,6 +252,8 @@ export function ReadOnlyCode({ code, lang }: { code: string; lang: string }) {
       parent: host.current!,
       doc: code,
       extensions: [
+        lineNumbers(),
+        EditorView.lineWrapping,
         EditorState.readOnly.of(true),
         EditorView.editable.of(false),
         EditorView.contentAttributes.of({

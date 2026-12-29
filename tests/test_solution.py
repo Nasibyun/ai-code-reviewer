@@ -46,7 +46,13 @@ def call(body, path="/api/solution"):
 
 @pytest.mark.parametrize(
     "changes",
-    [{"ai": False}, {"review": " "}, {"language": "invalid"}, {"problem": "x" * 5001}],
+    [
+        {"problem": "   "},
+        {"ai": False},
+        {"review": " "},
+        {"language": "invalid"},
+        {"problem": "x" * 5001},
+    ],
 )
 def test_explicit_request(changes):
     assert call(REQUEST | changes).status_code == 422
@@ -79,15 +85,16 @@ def test_endpoint_and_fallback(monkeypatch, code):
     def google(req):
         payload = json.loads(req.content)
         assert "secret-placeholder" not in str(req.url)
-        assert set(
-            payload["generationConfig"]["responseJsonSchema"]["required"]
-        ) == set(ANSWER)
+        assert set(payload["generationConfig"]["responseJsonSchema"]["required"]) == (
+            set(ANSWER) - {"code"}
+        ) | {"lines"}
         source = json.loads(payload["contents"][0]["parts"][0]["text"])
         assert source == {
             k: REQUEST[k] for k in ("code", "language", "problem", "review")
         }
         seen.append(req.url.path)
         reply = ANSWER | {"code": "def broken(" if len(seen) == 1 else code}
+        reply["lines"] = reply.pop("code").splitlines()
         return httpx.Response(
             200,
             json={
@@ -102,7 +109,8 @@ def test_endpoint_and_fallback(monkeypatch, code):
     r = call(REQUEST)
     assert r.status_code == 200
     assert r.json() == ANSWER | {"code": "" if code == REQUEST["code"] else code}
-    assert len(seen) == 2 and seen[0] != seen[1]
+    assert len(seen) == (2 if code == ANSWER["code"] else 3)
+    assert len(set(seen)) == len(seen)
 
 
 def test_no_exposure(monkeypatch):
@@ -121,3 +129,47 @@ def test_no_exposure(monkeypatch):
         and "private" not in r.text
         and "secret-placeholder" not in r.text
     )
+
+
+@pytest.mark.parametrize("first", ["", "  ", REQUEST["code"], "def f("])
+def test_next_model_can_return_a_real_solution(first):
+    answers = iter([first, ANSWER["code"]])
+
+    def google(req):
+        reply = {**ANSWER, "lines": next(answers).splitlines()}
+        del reply["code"]
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": json.dumps(reply)}]}}]
+            },
+        )
+
+    result = asyncio.run(
+        propose(
+            REQUEST["code"],
+            "python",
+            "example.py",
+            REQUEST["problem"],
+            REQUEST["review"],
+            httpx.MockTransport(google),
+        )
+    )
+    assert result["data"].code == ANSWER["code"]
+    assert [a["status"] for a in result["aiAttempts"]] == [
+        "format" if first == "def f(" else "unchanged",
+        "ok",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("reason", "status"), [("quota", 429), ("timeout", 504), ("configuration", 503)]
+)
+def test_solution_failure_details(monkeypatch, reason, status):
+    async def mock(*args):
+        return {"notice": "Try again.", "aiStatus": reason}
+
+    monkeypatch.setattr(app, "propose", mock)
+    r = call(REQUEST)
+    assert r.status_code == status
+    assert r.json() == {"detail": "Try again."}

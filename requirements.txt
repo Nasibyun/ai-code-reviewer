@@ -16,3 +16,4 @@ tree-sitter-rust==0.24.2
 tree-sitter-swift==0.7.6
 tree-sitter-typescript==0.23.2
 uvicorn==0.58.0
+clang-format==19.1.7

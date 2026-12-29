@@ -177,10 +177,134 @@ with sync_playwright() as pw:
             )
     click("Open in new tab")
     expect(page.locator(".source .cm-content")).to_contain_text("return ans;")
-    click("untitled-4.cpp")
+    expect(page.locator(".originCard")).to_contain_text("Test to try")
+    click("Compare changes")
+    expect(page.locator(".patch")).to_contain_text("return ans;")
+    page.get_by_role("button", name="Findings").first.click()
+    click("Back to original")
     expect(page.locator(".source .cm-content")).to_contain_text("return sum;")
     page.locator(".source .cm-content").fill("int answer = 1;")
     expect(page.locator(".solutionCard")).to_have_count(0)
+    # Format the actual compact reply, then verify editor, copy and source separation.
+    compact = (
+        (Path(__file__).resolve().parents[1] / "tests/fixtures/compact_product.txt")
+        .read_text()
+        .strip()
+    )
+    click("New file")
+    page.locator(".source .cm-content").fill(compact)
+    page.locator("select").select_option("cpp")
+    click("Format code")
+    expect(page.locator(".originCard")).to_contain_text("Formatted copy")
+    click("Copy code")
+    expect(page.get_by_text("Copied source to clipboard.")).to_be_visible()
+    formatted = page.evaluate("navigator.clipboard.readText()")
+    assert len(formatted.splitlines()) >= 20
+    assert "return max(max1 * max2, min1 * min2);" in formatted
+    click("Back to original")
+    expect(page.locator(".source .foot")).to_contain_text("1 line")
+    page.keyboard.press("Control+Enter")
+    click("Show better solution")
+    expect(page.locator("#goal")).to_be_visible()
+    expect(page.get_by_role("button", name="Generate solution")).to_be_disabled()
+    assert len(calls) == 1
+    click("Cancel")
+    # The cloud review may time out while local checks have no findings.
+    # An explicit solution request must remain possible and survive navigation.
+    page.set_viewport_size({"width": 1440, "height": 920})
+    held = []
+
+    def fallback(route):
+        payload = route.request.post_data_json
+        if not payload["ai"]:
+            return route.continue_()
+        payload["ai"] = False
+        local = route.fetch(post_data=payload).json()
+        route.fulfill(
+            json={**local, "aiStatus": "timeout", "notice": "Gemini timed out."}
+        )
+
+    def hold(route):
+        held.append(route)
+
+    page.route("**/api/review", fallback)
+    page.route("**/api/solution", hold)
+    page.locator("input[type=file]").set_input_files(
+        {
+            "name": "twice.py",
+            "mimeType": "text/plain",
+            "buffer": b"def twice(x): return x+1",
+        }
+    )
+    expect(page.locator(".file.active")).to_contain_text("twice.py")
+    page.keyboard.press("Control+Enter")
+    expect(page.get_by_text("Retry review")).to_be_visible()
+    expect(page.get_by_text("Show better solution")).to_be_visible()
+    assert not held
+    click("Show better solution")
+    page.locator("#goal").fill("Double x.")
+    click("Generate solution")
+    expect(page.get_by_text("Generating solution…")).to_be_visible()
+    click("Metrics")
+    assert len(held) == 1
+    body = held[0].request.post_data_json
+    assert body["problem"] == "Double x." and "local checks" in body["review"]
+    answer = {
+        "code": "def twice(x): return 2*x",
+        "time": "O(1)",
+        "space": "O(1)",
+        "test": "Input 4 should give 8.",
+        "explanation": "Multiply by two.",
+    }
+    held[0].fulfill(
+        json={**answer, "code": "", "explanation": "Please supply an example."}
+    )
+    page.get_by_role("button", name="Findings").first.click()
+    expect(page.locator(".askSolution [role=alert]")).to_contain_text(
+        "Please supply an example."
+    )
+    click("Edit goal")
+    expect(page.locator("#goal")).to_have_value("Double x.")
+    page.locator("#goal").fill("Double x. For 4, expect 8.")
+    click("Generate solution")
+    click("Changes")
+    held[1].fulfill(json={**answer, "code": body["code"]})
+    page.get_by_role("button", name="Findings").first.click()
+    click("Retry solution")
+    expect(page.get_by_text("Generating solution…")).to_be_visible()
+    click("orders.py")
+    assert held[2].request.post_data_json["problem"] == "Double x. For 4, expect 8."
+    held[2].fulfill(json=answer)
+    expect(page.locator(".solutionCard")).to_have_count(0)
+    click("twice.py")
+    expect(page.locator(".solutionCode")).to_contain_text("return 2*x")
+    expect(page.locator(".source .cm-content")).to_contain_text("return x+1")
+    assert len(held) == 3
+    page.keyboard.press("Control+Enter")
+    expect(page.get_by_text("Retry review")).to_be_visible()
+    expect(page.locator(".solutionCode")).to_contain_text("return 2*x")
+    assert len(held) == 3
+    # A stale result must never apply to a new edit.
+    page.locator(".source .cm-content").fill("def twice(x): return x+2")
+    page.keyboard.press("Control+Enter")
+    expect(page.get_by_text("Retry review")).to_be_visible()
+    click("Show better solution")
+    expect(page.get_by_text("Generating solution…")).to_be_visible()
+    click("Cancel")
+    held[3].fulfill(json=answer)
+    expect(page.get_by_text("Show better solution")).to_be_visible()
+    click("Show better solution")
+    expect(page.get_by_text("Generating solution…")).to_be_visible()
+    page.locator(".source .cm-content").fill("def twice(x): return x+3")
+    expect(page.get_by_text("Review your changes")).to_be_visible()
+    held[4].fulfill(json=answer)
+    expect(page.locator(".solutionCard")).to_have_count(0)
+    click("Review settings")
+    page.get_by_label("Include Gemini review").uncheck()
+    click("Done")
+    page.keyboard.press("Control+Enter")
+    expect(page.get_by_text("Enable Gemini for solutions")).to_be_visible()
+    assert len(held) == 5
     assert not errors, errors
     browser.close()
     print("Browser workflow passed.")

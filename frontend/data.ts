@@ -17,6 +17,8 @@ export type Issue = Rule & {
 export type Report = {
   score: number | null;
   aiStatus?: string;
+  hasProblem?: boolean;
+  observations?: { line: number; title: string; detail: string }[];
   tests?: { input: string; expected: string; trace: string }[];
   duration: number;
   engine: "local" | "hybrid";
@@ -60,6 +62,7 @@ export type Doc = {
   lang: string;
   code: string;
   problem?: string;
+  origin?: { id: number; name: string; solution?: Solution; text: string };
   auto?: boolean;
   base?: Snapshot;
   latest?: Snapshot;
@@ -200,6 +203,15 @@ export function markdown(d: Doc, r: Report) {
         safe(t.expected) +
         " · " +
         safe(t.trace),
+    ),
+    ...(r.observations || []).map(
+      (o) =>
+        "Unscored note at line " +
+        o.line +
+        " · " +
+        safe(o.title) +
+        " — " +
+        safe(o.detail),
     ),
     r.notice || "",
     r.truncated ? "Only the first 100 findings are shown." : "",

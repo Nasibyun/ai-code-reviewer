@@ -15,6 +15,8 @@ import {
   FileDiff,
   Clock3,
   Undo2,
+  Sparkles,
+  ArrowLeft,
 } from "lucide-react";
 import {
   delta,
@@ -145,7 +147,11 @@ function Changes({
           ))}
         </>
       )}
-      <p>Local findings compared with the first review of this file.</p>
+      <p>
+        {file.origin
+          ? "Local findings compared with the original snapshot."
+          : "Local findings compared with the first review of this file."}
+      </p>
       <div className="patch">
         {diff.map((s, j) => (
           <div
@@ -166,6 +172,7 @@ function Changes({
   );
 }
 type Props = {
+  backToSource?: () => void;
   solutionPanel?: React.ReactNode;
   retry: () => void;
   goTo: (line: number) => void;
@@ -182,6 +189,7 @@ type Props = {
 };
 export default function Results({
   solutionPanel,
+  backToSource,
   retry,
   goTo,
   file,
@@ -207,6 +215,12 @@ export default function Results({
   const filtered = issues.filter(
     (i) => filter === "all" || i.severity === filter,
   );
+  const origin = file.origin?.text === file.code ? file.origin : undefined;
+  const unscoped = r?.engine === "hybrid" && r.hasProblem === false;
+  const flagCount =
+    !!r &&
+    r.score !== null &&
+    (unscoped || !!origin || (r?.engine === "local" && !!r.aiStatus));
   const base = file.base;
   const changed = base && file.code !== base.code;
   const diff =
@@ -217,6 +231,21 @@ export default function Results({
     r.engine === base.report.engine
       ? r.score - base.report.score
       : 0;
+  function heading() {
+    if (!r)
+      return busy
+        ? "Reviewing…"
+        : file.latest
+          ? "Code changed"
+          : "Ready to review";
+    if (r.score === null) return "Check syntax";
+    if (origin?.solution) return "Solution checks";
+    if (unscoped) return "Code observations";
+    if (flagCount) return "Local checks";
+    return issues.some((i) => i.severity === "high")
+      ? "High priority"
+      : "Review score";
+  }
   const color =
     r &&
     (r.score === null ||
@@ -244,31 +273,29 @@ export default function Results({
               cy="44"
               r="39"
               fill="none"
-              stroke={color}
+              stroke={flagCount && !issues.length ? "var(--line)" : color}
               strokeWidth="6"
               pathLength="100"
-              strokeDasharray={(r?.score || 0) + " 100"}
+              strokeDasharray={(flagCount ? 100 : r?.score || 0) + " 100"}
               strokeLinecap="round"
               transform="rotate(-90 44 44)"
             />
           </svg>
-          <strong>{r?.score ?? "–"}</strong>
-          <small>{r?.score === null ? "unscored" : "/ 100"}</small>
+          <strong>{flagCount ? issues.length : (r?.score ?? "–")}</strong>
+          <small>
+            {flagCount
+              ? issues.length === 1
+                ? "flag"
+                : "flags"
+              : r?.score === null
+                ? "unscored"
+                : "/ 100"}
+          </small>
         </div>
         <div className="reportInfo">
           <div className="heading">
-            {busy && !r
-              ? "Reviewing…"
-              : r
-                ? r.score === null
-                  ? "Check syntax"
-                  : issues.some((i) => i.severity === "high")
-                    ? "High priority"
-                    : "Review score"
-                : file.latest
-                  ? "Code changed"
-                  : "Ready to review"}
-            {r && (
+            {heading()}
+            {r && !flagCount && (
               <span
                 className="scoreHint"
                 tabIndex={0}
@@ -281,7 +308,7 @@ export default function Results({
                 </span>
               </span>
             )}
-            {diff !== 0 && (
+            {!flagCount && diff !== 0 && (
               <small className={diff > 0 ? "good" : "bad"}>
                 {diff > 0 ? "+" : ""}
                 {diff}
@@ -290,8 +317,10 @@ export default function Results({
           </div>
           {r && (
             <div className="scope">
-              {r.engine === "hybrid" ? "Local + Gemini" : "Local checks"} ·
-              correctness unverified
+              {unscoped
+                ? "Local flags · Gemini notes are unscored"
+                : (r.engine === "hybrid" ? "Local + Gemini" : "Local checks") +
+                  " · correctness unverified"}
             </div>
           )}
           {r ? (
@@ -455,12 +484,78 @@ export default function Results({
       {r?.truncated && (
         <div className="notice">Showing a maximum of 100 findings.</div>
       )}
-      <div className="scroll" key={tab + filter}>
+      <div className="scroll" key={file.id + tab + filter + (r?.engine || "")}>
+        {tab === "Findings" && origin && (
+          <div className="originCard">
+            <strong>
+              <Sparkles size={16} />
+              {origin.solution ? "Suggested solution" : "Formatted copy"}
+            </strong>
+            <p>
+              {origin.solution?.explanation ||
+                "CodeLens adjusted spacing and line breaks. The source tokens match the original."}
+            </p>
+            {origin.solution && (
+              <>
+                <dl>
+                  <div>
+                    <dt>Time</dt>
+                    <dd>{origin.solution.time}</dd>
+                  </div>
+                  <div>
+                    <dt>Space</dt>
+                    <dd>{origin.solution.space}</dd>
+                  </div>
+                </dl>
+                <h3>Test to try</h3>
+                <p>{origin.solution.test}</p>
+                <small>Suggested by Gemini. This test has not been run.</small>
+              </>
+            )}
+            <div className="originActions">
+              {backToSource && (
+                <button onClick={backToSource} title={origin.name}>
+                  <ArrowLeft size={14} />
+                  Back to original
+                </button>
+              )}
+              {changed && (
+                <button onClick={() => setTab("Changes")}>
+                  <FileDiff size={14} />
+                  Compare changes
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {tab === "Findings" && solutionPanel}
         {tab === "Findings" && r?.summary && (
           <div className="interpretation">
-            <strong>Gemini analysis</strong>
+            <strong>{unscoped ? "Gemini notes" : "Gemini analysis"}</strong>
+            {unscoped && (
+              <div className="contextNote">
+                No problem was supplied for this review. Check any assumptions
+                before using these notes.
+              </div>
+            )}
             <p>{r.summary}</p>
             <p>{r.complexity}</p>
+            {!!r.observations?.length && (
+              <details>
+                <summary>Points to check ({r.observations.length})</summary>
+                {r.observations.map((item, j) => (
+                  <div key={j}>
+                    <button
+                      className="noteLine"
+                      onClick={() => goTo(item.line)}
+                    >
+                      L{item.line} · {item.title}
+                    </button>
+                    <p>{item.detail}</p>
+                  </div>
+                ))}
+              </details>
+            )}
             {!!r.tests?.length && (
               <details>
                 <summary>
@@ -478,7 +573,6 @@ export default function Results({
             )}
           </div>
         )}
-        {tab === "Findings" && solutionPanel}
         {busy && !r ? (
           <div className="empty">
             <LoaderCircle className="spin" />
@@ -550,6 +644,14 @@ export default function Results({
               apply={() => apply(i)}
             />
           ))
+        ) : !issues.length && (origin || unscoped || !!r.summary) ? (
+          <div className="checkSummary">
+            <CheckCheck size={18} />{" "}
+            {r.engine === "hybrid" && !unscoped
+              ? "No scored findings."
+              : "No local flags."}{" "}
+            Verify behavior with tests.
+          </div>
         ) : (
           <div className="empty">
             <CheckCheck />
